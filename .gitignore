@@ -18,3 +18,8 @@ voice_debug/
 *.sqlite*
 *.db
 ollama_train/dataset/
+
+/mobile/out/
+*.jks
+*.keystore
+/data/mobile-link/

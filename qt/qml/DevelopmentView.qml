@@ -3,6 +3,14 @@ import QtQuick.Controls
 
 Item {
     id: view
+    function prepareContactDraft() {
+        if (bridge.developmentBusy || bridge.developmentRecording || requestInput.text.trim()) return false
+        bridge.selectDevelopmentProject("genie")
+        if (bridge.selectedDevelopmentProject !== "genie") return false
+        requestInput.text = "Review Nandi’s Contact review screen using synthetic examples only. My requested improvement is "
+        requestInput.forceActiveFocus()
+        return true
+    }
     function submitRequest() {
         publishScreen()
         if (bridge.sendDevelopmentRequest(requestInput.text)) requestInput.clear()

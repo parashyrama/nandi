@@ -69,6 +69,12 @@ Window {
     }
 
     HoverHandler { id: hover }
+    MobileStatus {
+        small: true
+        z: 3
+        anchors.horizontalCenter: parent.horizontalCenter
+        y: 31
+    }
 
     Orb {
         id: orb

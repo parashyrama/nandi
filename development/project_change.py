@@ -13,6 +13,7 @@ import zipfile
 
 from ..evolution import EvolutionResult
 from ..llm.codex_provider import CodexCLIError, run_codex
+from .graph_context import graph_context
 from .store import ProjectRecord
 from .project_setup import prepare_project
 from .repository_lock import RepositoryBusyError, RepositoryUnavailableError, repository_operation
@@ -119,6 +120,7 @@ class ProjectChangeEngine:
             "Edit only files under this project root; preserve existing user changes. "
             "Do not delete unrelated files or use destructive Git commands. Run relevant tests, "
             "inspect the diff, and report files changed and test results.\n"
+            f"{graph_context(root, request)}"
             f"Project: {project.name}\nRecent development conversation:\n{context or '(none)'}\n"
             f"Request: {request}"
         )

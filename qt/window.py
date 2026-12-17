@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
+from ..config import build_application_paths
 from typing import Any
 
 from PySide6.QtCore import QObject, QTimer, QUrl
@@ -12,6 +14,7 @@ from PySide6.QtQuick import QQuickWindow
 from PySide6.QtQuickControls2 import QQuickStyle
 
 from .bridge import GenieBridge
+from .contact_review import ContactReview
 
 
 class CompanionWindows(QObject):
@@ -82,12 +85,17 @@ class CompanionWindows(QObject):
 
 def run_qt_app(*, services: dict[str, Any]) -> int:
     QQuickStyle.setStyle("Basic")
+    os.environ.setdefault("QML_DISK_CACHE_PATH", str(build_application_paths().cache_dir / "qmlcache"))
     app = QGuiApplication.instance() or QGuiApplication([])
     app.setApplicationName("Nandi")
     app.setOrganizationName("Nandi")
+    mobile_link = services.pop("mobile_link", None)
+    review = services.pop("contact_review", None) or ContactReview()
     bridge = GenieBridge(**services)
     engine = QQmlApplicationEngine()
+    engine.rootContext().setContextProperty("contactReview", review)
     engine.rootContext().setContextProperty("bridge", bridge)
+    engine.rootContext().setContextProperty("mobileLink", mobile_link)
     qml_dir = Path(__file__).resolve().parent / "qml"
     engine.load(QUrl.fromLocalFile(str(qml_dir / "Main.qml")))
     engine.load(QUrl.fromLocalFile(str(qml_dir / "Circle.qml")))
@@ -96,5 +104,9 @@ def run_qt_app(*, services: dict[str, Any]) -> int:
         raise RuntimeError(f"Nandi Qt interface failed to load: {qml_dir}")
     full, circle = engine.rootObjects()
     windows = CompanionWindows(full, circle, app)
+    import sys
+    if "--contact-map" in sys.argv:
+        windows.show_full()
+        QTimer.singleShot(350, lambda: review.requested.emit("", True))
     app.aboutToQuit.connect(bridge.shutdown)
     return app.exec()

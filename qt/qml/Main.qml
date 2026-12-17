@@ -6,6 +6,92 @@ import QtQuick.Dialogs
 
 Window {
     id: win
+    ContactReview {
+        id: contactDesk
+        objectName: "communicationWindow"
+        phoneAvailable: !!mobileStatus.link
+        phoneConnected: !!mobileStatus.info.live
+        transcribing: win.processingAudio
+        onPhoneRequested: phoneDialog.open()
+        onDevelopmentRequested: {
+            if (!developmentPanel.prepareContactDraft()) {
+                contactDesk.message = "Finish your current Development draft or run first."
+                return
+            }
+            contactDesk.hide()
+            win.developmentView = true
+            win.pane = ""
+            win.raise()
+            win.requestActivate()
+        }
+    }
+    property var recordings: []
+    property bool processingAudio: recordings.some(r => r.state === "transcribing" || r.state === "queued")
+    Timer {
+        interval: 1200; repeat: true; triggeredOnStart: true
+        running: typeof mobileLink !== "undefined" && !!mobileLink
+        onTriggered: {
+            const next = mobileLink.recording_rows()
+            if (JSON.stringify(next) !== JSON.stringify(win.recordings)) win.recordings = next
+        }
+    }
+    Dialog {
+        id: phoneDialog
+        objectName: "communicationPhoneDialog"
+        parent: contactDesk.contentItem
+        title: "Phone & recordings"
+        modal: true
+        anchors.centerIn: parent
+        width: Math.min(520, contactDesk.width - 24)
+        height: Math.min(550, contactDesk.height - 24)
+        standardButtons: Dialog.Close
+        onOpened: phoneCode.text = ""
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 10
+            Label {
+                Layout.fillWidth: true; wrapMode: Text.Wrap
+                text: mobileStatus.info.live ? "Connected. Choose a recording on your phone." :
+                    "On the same Wi-Fi, open Nandi Voice and enter the pairing code under Connect to PC. Codes expire in two minutes."
+            }
+            RowLayout {
+                Button { text: "Get 6-digit code"; onClicked: phoneCode.text = mobileLink.new_pin() }
+                Button { text: "Disconnect"; onClicked: phoneCode.text = mobileLink.revoke() }
+            }
+            Label { id: phoneCode; visible: text.length > 0; Layout.fillWidth: true
+                wrapMode: Text.WrapAnywhere; font.pixelSize: text.length === 6 ? 32 : 14 }
+            Label { text: "Recordings"; font.bold: true; font.pixelSize: 17 }
+            Label {
+                Layout.fillWidth: true; wrapMode: Text.Wrap
+                text: "Audio stays on this PC. Keep desktop Nandi open to transcribe. Unfinished work resumes at startup."
+            }
+            ListView {
+                Layout.fillWidth: true; Layout.fillHeight: true
+                clip: true; spacing: 8
+                model: win.recordings
+                ScrollBar.vertical: ScrollBar {}
+                Label { visible: !win.recordings.length; text: "No recordings received yet." }
+                delegate: RowLayout {
+                    required property var modelData
+                    width: ListView.view.width - 14
+                    BusyIndicator { implicitWidth: 24; implicitHeight: 24
+                        running: modelData.state === "transcribing"; visible: running }
+                    Label {
+                        Layout.fillWidth: true; wrapMode: Text.Wrap; textFormat: Text.PlainText
+                        text: "Recording " + modelData.number + " · " +
+                              ({"queued":"Saved · Queued", "transcribing":"Transcribing…", "ready":"Ready", "failed":"Saved · Needs attention"})[modelData.state] +
+                              (modelData.detail ? "\n" + modelData.detail : "")
+                    }
+                    Button {
+                        visible: modelData.state === "ready" || modelData.state === "failed"
+                        text: modelData.state === "ready" ? "Read" : "Retry"
+                        onClicked: modelData.state === "ready" ? mobileLink.view_transcript(modelData.job) : mobileLink.retry_recording(modelData.job)
+                    }
+                }
+            }
+            Button { text: "Open transcript folder"; onClicked: mobileLink.open_followups() }
+        }
+    }
     width: 1100
     height: 800
     minimumWidth: Math.min(compact ? 380 : 900, Screen.width)
@@ -32,6 +118,15 @@ Window {
 
     property bool compact: false
     property string pane: ""
+    readonly property string activeWorkspace: contactDesk.visible
+        ? (phoneDialog.visible ? "recordings" : contactDesk.mapMode ? "map" : "contacts")
+        : (pane || (developmentView ? "development" : "chat"))
+    function publishWorkspace() {
+        if (typeof contactReview !== "undefined" && contactReview)
+            contactReview.set_workspace(activeWorkspace)
+    }
+    onActiveWorkspaceChanged: publishWorkspace()
+    Component.onCompleted: publishWorkspace()
     property bool showArchivedTasks: false
     property bool showArchivedPrompts: false
     property string editingPromptId: ""
@@ -252,7 +347,7 @@ Window {
                 anchors.left: parent.left
                 anchors.leftMargin: win.compact ? 12 : 30
                 anchors.verticalCenter: parent.verticalCenter
-                text: "NANDI · নন্দী"
+                text: win.compact && win.width < 495 ? "N" : "NANDI · নন্দী"
                 color: win.foreground
                 font.family: "Segoe UI Semibold"
                 font.pixelSize: 16
@@ -270,7 +365,7 @@ Window {
             Button {
                 id: modeToggle
                 objectName: "genieModeToggle"
-                property bool modeOnline: bridge.nandiMode !== "local"
+                property bool modeOnline: bridge.genieMode !== "local"
                 anchors.left: statusDot.right
                 anchors.leftMargin: 10
                 anchors.verticalCenter: parent.verticalCenter
@@ -308,12 +403,12 @@ Window {
                 anchors.right: parent.right
                 anchors.rightMargin: win.compact ? 12 : 20
                 anchors.verticalCenter: parent.verticalCenter
-                spacing: 3
+                spacing: win.width < 970 ? 1 : 3
                 Button {
                     id: facebookInboxShortcut
                     objectName: "facebookInboxButton"
                     visible: bridge.communityAiAvailable
-                    width: 40; height: 38; padding: 3
+                    width: win.compact ? 32 : 40; height: 38; padding: 3
                     hoverEnabled: true
                     Accessible.name: "Facebook inbox"
                     ToolTip.visible: hovered
@@ -328,6 +423,51 @@ Window {
                     glyph: "</>"; hint: win.developmentView ? "Back to chat" : "Development"
                     active: win.developmentView
                     onClicked: { win.developmentView = !win.developmentView; win.pane = "" }
+                }
+                IconButton {
+                    id: communication
+                    objectName: "contactReviewButton"
+                    width: win.compact ? 32 : 38
+                    hint: "Communication · map, contacts and recordings" +
+                          (win.processingAudio ? " · Transcribing" : mobileStatus.info.live ? " · Phone connected" : "")
+                    active: contactDesk.visible
+                    Accessible.name: "Communication"
+                    Accessible.role: Accessible.Button
+                    Accessible.onPressAction: clicked()
+                    activeFocusOnTab: true
+                    Keys.onReturnPressed: clicked()
+                    Keys.onSpacePressed: clicked()
+                    onClicked: {
+                        contactDesk.openDesk()
+                        if (!contactDesk.dirty) contactDesk.mapMode = true
+                    }
+                    Canvas {
+                        anchors.centerIn: parent
+                        width: 24; height: 24
+                        property color ink: communication.active || communication.activeFocus ? "#a7f4df" : "#a5b8b3"
+                        onInkChanged: requestPaint()
+                        onPaint: {
+                            const c = getContext("2d")
+                            c.clearRect(0,0,24,24)
+                            c.strokeStyle = ink; c.lineWidth = 1.7
+                            c.lineJoin = "round"; c.lineCap = "round"
+                            c.beginPath()
+                            c.moveTo(4,17); c.lineTo(4,21); c.lineTo(9,17)
+                            c.lineTo(16,17); c.arc(16,10,7,Math.PI/2,-Math.PI/2,true)
+                            c.lineTo(8,3); c.arc(8,10,7,-Math.PI/2,Math.PI*0.68,true)
+                            c.closePath(); c.stroke()
+                            c.fillStyle = ink
+                            for (const x of [7,12,17]) {
+                                c.beginPath(); c.arc(x,10,1.2,0,2*Math.PI); c.fill()
+                            }
+                        }
+                    }
+                    Rectangle {
+                        visible: !!mobileStatus.info.live || win.processingAudio
+                        width: 8; height: 8; radius: 4; x: parent.width-10; y: 4
+                        color: win.processingAudio ? "#ffd185" : "#6df0bb"
+                        border.color: "#111b1b"
+                    }
                 }
                 IconButton {
                     objectName: "copyChatButton"
@@ -361,10 +501,16 @@ Window {
             Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: "#283835" }
         }
 
+        MobileStatus {
+            id: mobileStatus
+            anchors.top: titleBar.bottom
+            visible: false
+            height: 0
+        }
         Item {
             id: stage
             visible: !win.developmentView
-            anchors.top: titleBar.bottom
+            anchors.top: mobileStatus.bottom
             anchors.left: parent.left
             anchors.right: parent.right
             height: win.compact ? 130 : Math.min(320, Math.max(170, frame.height * 0.4))
@@ -655,10 +801,11 @@ Window {
         }
 
         DevelopmentView {
+            id: developmentPanel
             objectName: "developmentView"
             visible: win.developmentView
             screenActive: win.visible && win.developmentView && win.pane === ""
-            anchors.top: titleBar.bottom
+            anchors.top: mobileStatus.bottom
             anchors.left: parent.left; anchors.right: parent.right
             anchors.bottom: parent.bottom
             compact: win.compact
@@ -1097,6 +1244,7 @@ Window {
                     contentWidth: availableWidth
                     Column {
                     width: memorySettingsScroll.availableWidth
+
                     spacing: 17
                     Text {
                         width: parent.width; wrapMode: Text.Wrap

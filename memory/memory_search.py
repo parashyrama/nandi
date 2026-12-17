@@ -9,6 +9,7 @@ import re
 import sqlite3
 from typing import Sequence
 
+from .recall import recall_filters
 from .repository import AssistantRepository
 from ..text_quality import compact_text, has_problem_script_noise, is_generic_fallback_text
 
@@ -43,6 +44,22 @@ class MemorySearchEngine:
     ) -> None:
         self._repository = repository
         self._voice_memory_database_path = voice_memory_database_path
+
+    def history_reply(self, query: str) -> str | None:
+        filters = recall_filters(query)
+        if filters is None:
+            return None
+        terms, day, project = filters
+        rows = self._repository.search_turns(terms, day=day, project=project, limit=30)
+        lines = []
+        for turn in rows:
+            if not _should_include_turn(turn) or recall_filters(turn.text):
+                continue
+            excerpt = " ".join(turn.text.split())[:240]
+            lines.append(f"{turn.created_at.astimezone():%Y-%m-%d %H:%M} · {turn.speaker}: {excerpt}")
+            if len(lines) == 3:
+                break
+        return "\n".join(lines) or "No matching conversation found. Try a different date or keyword."
 
     def search(self, query: str, *, limit: int = 6) -> Sequence[MemorySearchHit]:
         """Rank specific recall by query terms; include all saved facts for broad recall."""

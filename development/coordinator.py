@@ -9,6 +9,7 @@ from typing import Callable, Sequence
 
 from ..evolution import EvolutionEngine
 from ..llm.codex_provider import CodexCLIError, run_codex
+from .graph_context import graph_context
 from .project_change import ProjectChangeEngine
 from .store import DevelopmentEvent, DevelopmentStore, DevelopmentWork, ProjectRecord
 
@@ -158,6 +159,7 @@ class DevelopmentCoordinator:
         return (
             f"Current interface: Nandi Development chat. Selected project: {project_name}.\n"
             f"Selected project root: {project.path if project else '(unavailable)'}.\n"
+            f"{graph_context(project.path, request) if project else ''}"
             f"Current Development conversation:\n{recent or '(none)'}\n"
             f"Relevant earlier chats for this project (may be outdated):\n"
             f"{chr(10).join(recalled) or '(none)'}\n"
@@ -345,6 +347,7 @@ class DevelopmentCoordinator:
             "For project facts or file-existence questions, use tools to verify current files. "
             "AGENTS.md is the conventional coding-agent instruction filename. When the user says "
             "agent.md or ADENT.MD, check AGENTS.md as well as the literal name and explain any correction.\n"
+            f"{graph_context(project.path, request)}"
             f"Project: {project.name}\nRecent conversation:\n{context or '(none)'}\n"
             f"Relevant earlier project chat (may be outdated):\n{chr(10).join(recalled) or '(none)'}\n"
             f"Latest recorded work: {progress}\n"

@@ -75,7 +75,6 @@ class GenieBridge(BrowserBridge):
     settingsChanged = Signal()
     gitBackupChanged = Signal()
     providersChanged = Signal()
-    localModelsChanged = Signal()
     communityAiChanged = Signal()
     projectIntegrationsChanged = Signal()
     integrationProjectAdded = Signal(str)
@@ -83,6 +82,7 @@ class GenieBridge(BrowserBridge):
     consoleChanged = Signal()
     minimizedDevelopmentStatusChanged = Signal()
     errorChanged = Signal()
+    localModelsChanged = Signal()
     _event = Signal(str, object)
 
     def __init__(
@@ -1188,10 +1188,6 @@ class GenieBridge(BrowserBridge):
             return ""
         except (OSError, ValueError) as exc:
             return str(exc)
-
-    @Slot(str, result=str)
-    def setNandiMode(self, mode: str) -> str:
-        return self.setGenieMode(mode)
 
     @Slot(str, result=str)
     def setNandiMode(self, mode: str) -> str:

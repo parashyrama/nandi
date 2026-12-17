@@ -1,6 +1,7 @@
 @echo off
 setlocal
 cd /d "%~dp0"
+if exist "%~dp0data\audio-runtime\faster_whisper" set "PYTHONPATH=%~dp0data\audio-runtime;%PYTHONPATH%"
 
 rem Use the environment prepared for this checkout when it is available.
 if exist "%~dp0.venv\Scripts\python.exe" goto venv_python
@@ -9,19 +10,19 @@ if exist "%~dp0venv\Scripts\python.exe" goto legacy_venv_python
 rem Fall back to a standard system Python, avoiding the free-threaded build.
 py -3.13 -c "pass" >nul 2>nul
 if errorlevel 1 goto fallback_python
-py -3.13 "%~dp0run_app.py"
+py -3.13 "%~dp0run_app.py" %*
 goto finished
 
 :venv_python
-"%~dp0.venv\Scripts\python.exe" "%~dp0run_app.py"
+"%~dp0.venv\Scripts\python.exe" "%~dp0run_app.py" %*
 goto finished
 
 :legacy_venv_python
-"%~dp0venv\Scripts\python.exe" "%~dp0run_app.py"
+"%~dp0venv\Scripts\python.exe" "%~dp0run_app.py" %*
 goto finished
 
 :fallback_python
-python "%~dp0run_app.py"
+python "%~dp0run_app.py" %*
 
 :finished
 set "APP_EXIT_CODE=%errorlevel%"

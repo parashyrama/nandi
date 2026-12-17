@@ -36,6 +36,20 @@ class AssistantMemoryService:
         self._id_factory = id_factory or (lambda: str(uuid4()))
         self._clock = clock or utc_now
 
+    def earlier_summary(self, session_id, turns):
+        from ..memory.recall import summarize
+
+        load = getattr(self._repository, "saved_summary", None)
+        if load and turns:
+            cached = load(session_id, turns[-1].turn_index)
+            if isinstance(cached, str):
+                return cached
+        summary = summarize(turns)
+        save = getattr(self._repository, "save_summary", None)
+        if save and turns:
+            save(session_id, turns[-1].turn_index, summary)
+        return summary
+
     def start_session(self, title: str, metadata: dict[str, object]) -> ConversationSessionRecord:
         return self._repository.create_session(
             self._id_factory(),

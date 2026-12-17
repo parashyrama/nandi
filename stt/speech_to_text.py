@@ -153,6 +153,16 @@ class FasterWhisperProvider(SpeechToTextProvider):
                 return self._model
             from ..local_models.storage import prepare_storage
 
+            local = Path(__file__).resolve().parents[1] / "data" / "whisper-small"
+            if (self._config.model_size == "small"
+                    and not Path(self._config.download_root.anchor).exists()
+                    and all((local / name).is_file() for name in ("config.json", "model.bin", "tokenizer.json", "vocabulary.txt"))):
+                self._logger.info("Model drive unavailable. Using the existing offline speech model.")
+                module = importlib.import_module("faster_whisper")
+                self._model = module.WhisperModel(str(local), device=self._config.device,
+                                                  compute_type=self._config.compute_type, local_files_only=True)
+                return self._model
+
             prepare_storage(self._config.download_root.parent)
             os.environ["HF_HOME"] = str(self._config.download_root.parent / "Cache" / "huggingface")
             os.environ["HF_HUB_CACHE"] = str(self._config.download_root.parent / "Cache" / "huggingface" / "hub")

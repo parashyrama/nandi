@@ -25,7 +25,9 @@ class ContextManager:
         self._memory_service = memory_service
 
     def build(self, session_id: str, memory_hits: Sequence[MemorySearchHit]) -> AssistantContext:
-        recent_turns = self._memory_service.get_session_turns(session_id)[-16:]
+        turns = self._memory_service.get_session_turns(session_id)
+        recent_turns = turns[-16:]
+        summary = self._memory_service.earlier_summary(session_id, turns[:-16]) if len(turns) > 16 else ""
         previous_turns: list[str] = []
         if not recent_turns:
             for session in self._memory_service.recent_sessions(limit=8):
@@ -37,6 +39,8 @@ class ContextManager:
                 if len(previous_turns) >= 8:
                     break
         sections = []
+        if summary:
+            sections.append("Earlier user excerpts (later corrections take precedence):\n" + summary)
         if previous_turns:
             sections.append("Earlier conversations (may be outdated):\n" + "\n".join(previous_turns[:8]))
         if recent_turns:

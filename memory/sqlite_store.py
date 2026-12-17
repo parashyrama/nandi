@@ -7,7 +7,8 @@ import re
 import sqlite3
 from contextlib import closing
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
+from .recall import setup_recall
 from pathlib import Path
 from typing import Sequence
 
@@ -599,37 +600,59 @@ ORDER BY turn_index ASC, created_at ASC;
             rows = connection.execute(statement, (session_id,)).fetchall()
         return tuple(self._row_to_turn(row) for row in rows)
 
+    def saved_summary(self, session_id, through_turn):
+        with closing(self._connect()) as db:
+            row = db.execute("SELECT summary FROM conversation_summaries WHERE session_id=? AND through_turn=?",
+                             (session_id, through_turn)).fetchone()
+        return row[0] if row else None
+
+    def save_summary(self, session_id, through_turn, summary):
+        with closing(self._connect()) as db:
+            db.execute("""INSERT INTO conversation_summaries VALUES(?,?,?)
+                ON CONFLICT(session_id) DO UPDATE SET through_turn=excluded.through_turn,
+                summary=excluded.summary WHERE through_turn <= excluded.through_turn""",
+                (session_id, through_turn, summary))
+            db.commit()
+
     def search_turns(
-        self,
-        text: str,
-        *,
-        language: str | None = None,
-        speaker: str | None = None,
-        limit: int = 20,
+        self, text: str, *, language: str | None = None, speaker: str | None = None,
+        limit: int = 20, day: date | None = None, project: str | None = None,
     ) -> Sequence[ConversationTurnRecord]:
-        params: list[object] = []
-        clauses: list[str] = []
+        params = []
+        clauses = []
         tokens = _tokenize(text)
-        if tokens:
-            token_clauses: list[str] = []
-            for token in tokens:
-                token_clauses.append("lower(text) LIKE ? ESCAPE '\\'")
-                params.append(f"%{_escape_like(token)}%")
-            clauses.append(f"({' OR '.join(token_clauses)})")
         if language:
-            clauses.append("language = ?")
+            clauses.append("t.language = ?")
             params.append(language)
         if speaker:
-            clauses.append("speaker = ?")
+            clauses.append("t.speaker = ?")
             params.append(speaker)
-        statement = f"""
-SELECT * FROM conversation_turns
-{_render_where(clauses)}
-ORDER BY created_at DESC
-LIMIT ?;
-""".strip()
-        with closing(self._connect()) as connection:
-            rows = connection.execute(statement, tuple(params + [limit])).fetchall()
+        if day:
+            clauses.append("date(t.created_at, 'localtime') = ?")
+            params.append(day.isoformat())
+        if project:
+            clauses.append("""EXISTS (SELECT 1 FROM conversation_sessions s WHERE s.id=t.session_id AND
+                (lower(json_extract(s.metadata_json,'$.project_id')) IN (?,?)
+                OR lower(json_extract(s.metadata_json,'$.project_name')) = ?))""")
+            name = project.casefold()
+            params.extend([name, "genie" if name == "nandi" else name, name])
+
+        with closing(self._connect()) as db:
+            if tokens and self._fts:
+                match = " OR ".join(f'"{token}"' for token in tokens)
+                where = _render_where([*clauses, "turn_search MATCH ?"])
+                rows = db.execute(f"""SELECT t.* FROM turn_search
+                    JOIN conversation_turns t ON t.id=turn_search.turn_id
+                    {where} ORDER BY rank, t.created_at DESC LIMIT ?""",
+                    (*params, match, limit)).fetchall()
+                if rows:
+                    return tuple(self._row_to_turn(row) for row in rows)
+            if tokens:
+                clauses.append("(" + " OR ".join("lower(t.text) LIKE ?" for _ in tokens) + ")")
+                params.extend(f"%{token}%" for token in tokens)
+            rows = db.execute(f"""SELECT t.* FROM conversation_turns t
+                {_render_where(clauses)} ORDER BY t.created_at DESC LIMIT ?""",
+                (*params, limit)).fetchall()
         return tuple(self._row_to_turn(row) for row in rows)
 
     def search_knowledge_memory(
@@ -709,6 +732,7 @@ LIMIT ?;
             connection.execute("PRAGMA synchronous=NORMAL;")
             for statement in build_sqlite_schema():
                 connection.execute(statement)
+            self._fts = setup_recall(connection)
             columns = {row["name"] for row in connection.execute("PRAGMA table_info(assistant_tasks);")}
             if "archived_at" not in columns:
                 connection.execute("ALTER TABLE assistant_tasks ADD COLUMN archived_at TEXT;")
@@ -849,7 +873,7 @@ def _render_where(clauses: list[str]) -> str:
 
 
 def _tokenize(value: str) -> tuple[str, ...]:
-    tokens = tuple(dict.fromkeys(token.lower() for token in re.findall(r"[A-Za-z0-9]+", value)))
+    tokens = tuple(dict.fromkeys(token.lower() for token in re.findall(r"[A-Za-z0-9\u0980-\u09ff]+", value)))
     if len(tokens) <= 24:
         return tokens
     return tuple(dict.fromkeys((*tokens[:12], *tokens[-12:])))

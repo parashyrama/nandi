@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import logging
 import re
+import sqlite3
 import threading
 
 from ..memory import KnowledgeMemoryDraft, MemorySearchEngine, ResponseEventDraft, ToolEventDraft
@@ -14,6 +15,9 @@ from ..development.coordinator import ActivityCallback, DevelopmentCoordinator
 from ..development.task_conversation import DevelopmentTaskConversation
 from ..development.screen_context import DevelopmentScreenContext
 from ..text_quality import is_generic_fallback_text
+from .contact_lookup import answer_contacts
+from .contact_edits import ContactEditor
+from .capabilities import CapabilityDirectory
 from .context_manager import AssistantContext, ContextManager
 from .response_router import ResponseRouter
 
@@ -49,6 +53,7 @@ class TurnOrchestrator:
         development_tasks: DevelopmentTaskConversation | None = None,
         development_screen: DevelopmentScreenContext | None = None,
         business_control: object | None = None,
+        contact_review=None,
     ) -> None:
         self._memory_service = memory_service
         self._memory_search = memory_search
@@ -59,6 +64,9 @@ class TurnOrchestrator:
         self._development_tasks = development_tasks
         self._development_screen = development_screen
         self._business_control = business_control
+        self._contacts = contact_review
+        self._editor = ContactEditor(contact_review) if contact_review is not None else None
+        self.capabilities = CapabilityDirectory(contact_review, development_tasks, memory_search)
         self._lock = threading.Lock()
 
     def process_user_turn(
@@ -78,16 +86,34 @@ class TurnOrchestrator:
             session = self._memory_service.get_session(session_id)
             user_turn_index = len(turns) + 1
             assistant_turn_index = user_turn_index + 1
+            edit_reply = None
+            if self._editor:
+                if development_mode:
+                    self._editor.pending = None
+                else:
+                    edit_reply = self._editor.respond(session_id, user_text)
             if not turns:
                 preserve_title = bool(session.metadata.get("preserve_title")) if session is not None else False
                 if not preserve_title:
-                    self._memory_service.update_session_title(session_id, _session_title(user_text))
+                    self._memory_service.update_session_title(session_id, "Contact edit" if edit_reply else _session_title(user_text))
 
-            memory_hits = tuple(self._memory_search.search(user_text, limit=6))
-            context = self._context_manager.build(session_id, memory_hits)
+            if edit_reply:
+                discovery, topic = edit_reply, "contact_edit"
+            else:
+                discovery, topic = (None, None) if development_mode else self.capabilities.answer(user_text, turns)
+            contact_reply = discovery or (answer_contacts(self._contacts, user_text, turns)
+                             if self._contacts is not None and not development_mode and not topic else None)
+            history_reply = contact_reply
+            if not history_reply and not development_mode and isinstance(self._memory_search, MemorySearchEngine):
+                try:
+                    history_reply = self._memory_search.history_reply(user_text)
+                except (OSError, sqlite3.Error):
+                    history_reply = "Conversation history is unavailable. Check local storage and try again."
+            memory_hits = () if history_reply is not None else tuple(self._memory_search.search(user_text, limit=6))
+            context = None if history_reply else self._context_manager.build(session_id, memory_hits)
             task_reply = None
-            screen_reply = self._development_screen.answer(user_text) if self._development_screen else None
-            if screen_reply is None and self._development_tasks is not None:
+            screen_reply = self._development_screen.answer(user_text) if self._development_screen and not history_reply else None
+            if history_reply is None and screen_reply is None and self._development_tasks is not None:
                 task_reply = self._development_tasks.respond(user_text)
                 if task_reply is None and not development_mode:
                     context = AssistantContext(
@@ -113,13 +139,13 @@ class TurnOrchestrator:
             user_turn = self._memory_service.add_turn(
                 session_id=session_id,
                 speaker="user",
-                text=user_text,
+                text="[Local contact edit]" if edit_reply else user_text,
                 language=language,
                 turn_index=user_turn_index,
                 source_type=user_source_type,
                 metadata={},
             )
-            personal_fact = _personal_fact_to_remember(user_text)
+            personal_fact = None if discovery else _personal_fact_to_remember(user_text)
             if personal_fact:
                 saved_memory = self._memory_service.add_knowledge_memory(
                     KnowledgeMemoryDraft(
@@ -142,14 +168,21 @@ class TurnOrchestrator:
                 )
             development_request = (
                 user_text if development_mode and self._development_coordinator is None and screen_reply is None
-                else resolve_evolution_request(user_text, turns) if not development_mode and self._evolution_engine
+                else resolve_evolution_request(user_text, turns) if not history_reply and not development_mode and self._evolution_engine
                 and not self._response_router.is_local_mode(model_mode)
                 else None
             )
-            business_reply = self._business_control.respond(user_text) if self._business_control and not development_mode else None
+            business_reply = self._business_control.respond(user_text) if self._business_control and not development_mode and history_reply is None else None
             from ..services.mailbox import mailbox_reply
-            mail_reply = mailbox_reply(user_text) if not development_mode else None
-            if mail_reply is not None:
+            mail_reply = mailbox_reply(user_text) if not development_mode and history_reply is None else None
+            if history_reply is not None:
+                from .response_router import RouteDecision
+
+                decision = RouteDecision(response_source="development_tasks" if discovery and topic == "development" else "memory", answer_text=history_reply,
+                    answer_language=language, confidence_score=1.0, memory_hits=(),
+                    local_model_used=None, cloud_model_used=None, tool_result=None,
+                    metadata={"source": "directory" if discovery else "contacts" if contact_reply else "conversation_history"})
+            elif mail_reply is not None:
                 from .response_router import RouteDecision
 
                 decision = RouteDecision(
@@ -225,6 +258,12 @@ class TurnOrchestrator:
                     tool_result=None, metadata={"saved_memory_id": saved_memory.id},
                 )
             else:
+                if not development_mode:
+                    context = AssistantContext(
+                        session_id=session_id,
+                        recent_turns_text=context.recent_turns_text + "\n\n" + self.capabilities.context(),
+                        memory_summary=context.memory_summary,
+                    )
                 decision = self._response_router.route(
                     session_id=session_id,
                     user_turn_id=user_turn.id,
@@ -255,11 +294,13 @@ class TurnOrchestrator:
             assistant_turn = self._memory_service.add_turn(
                 session_id=session_id,
                 speaker="assistant",
-                text=decision.answer_text,
+                text="[Local contact review]" if edit_reply else decision.answer_text,
                 language=decision.answer_language,
                 turn_index=assistant_turn_index,
                 source_type=decision.response_source,
                 metadata={
+                    **({"directory_topic": topic} if discovery and topic else {}),
+                    **({"contact_query": user_text[:300]} if contact_reply and not discovery else {}),
                     "response_source": decision.response_source,
                     "memory_hit_ids": [hit.record_id for hit in decision.memory_hits],
                     "model_used": model_used,
@@ -292,7 +333,7 @@ class TurnOrchestrator:
                     )
                 )
 
-            if _should_promote_to_knowledge_memory(decision):
+            if not edit_reply and _should_promote_to_knowledge_memory(decision):
                 self._memory_service.add_knowledge_memory(
                     KnowledgeMemoryDraft(
                         memory_type="assistant_reply",
@@ -313,8 +354,8 @@ class TurnOrchestrator:
 
             return OrchestratedTurnResult(
                 session_id=session_id,
-                user_turn=user_turn,
-                assistant_turn=assistant_turn,
+                user_turn=replace(user_turn, text=user_text) if edit_reply else user_turn,
+                assistant_turn=replace(assistant_turn, text=decision.answer_text) if edit_reply else assistant_turn,
                 response_event=response_event,
                 tool_event=tool_event,
                 response_source=decision.response_source,

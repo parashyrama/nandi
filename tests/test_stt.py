@@ -11,9 +11,23 @@ import numpy as np
 
 from genie_assistant.audio.turn_detector import DetectedTurn
 from genie_assistant.stt import speech_to_text as stt
+from genie_assistant.local_models import storage
 
 
 class GenieAssistantSpeechToTextHeuristicsTests(unittest.TestCase):
+    def test_faster_whisper_uses_installed_small_model_without_download(self):
+        config = stt.WhisperRuntimeConfig("small", "cpu", "int8", Path("Z:/missing/Whisper"))
+        provider = stt.FasterWhisperProvider(config, logger=Mock())
+        with patch.object(storage, "prepare_storage") as prepare, patch.object(Path, "exists", return_value=False), patch.object(Path, "is_file", return_value=True), \
+                patch.object(stt.importlib, "import_module") as importer:
+            model = provider._load_model()
+            self.assertIs(model, provider._load_model())
+            constructor = importer.return_value.WhisperModel
+            prepare.assert_not_called()
+            constructor.assert_called_once()
+            self.assertTrue(constructor.call_args.kwargs["local_files_only"])
+            self.assertEqual(Path(constructor.call_args.args[0]).name, "whisper-small")
+
     def test_local_whisper_blocks_download_when_drive_missing(self):
         config = stt.WhisperRuntimeConfig("small", "auto", "int8",
                                           Path("Z:/drive-that-does-not-exist/Whisper"))

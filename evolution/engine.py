@@ -200,7 +200,10 @@ class EvolutionEngine:
             f"{getattr(turn, 'speaker', 'user')}: {getattr(turn, 'text', '')}"
             for turn in prior_turns[-8:]
         )
+        from ..development.graph_context import graph_context
+
         prompt = (
+            f"{graph_context(self.source_dir, request)}"
             "You are implementing an explicit user-requested improvement to Nandi.\n"
             f"Request: {request}\n"
             f"Recent development conversation:\n{context or '(none)'}\n"

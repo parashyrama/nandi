@@ -108,7 +108,10 @@ def main() -> int:
     evolution_engine = EvolutionEngine(root=_project_root())
     from .development.screen_context import DevelopmentScreenContext
     development_screen = DevelopmentScreenContext()
+    from .qt.contact_review import ContactReview
+    contact_review = ContactReview()
     orchestrator = TurnOrchestrator(
+        contact_review=contact_review,
         memory_service=memory_service,
         memory_search=memory_search,
         context_manager=ContextManager(memory_service),
@@ -206,7 +209,12 @@ def main() -> int:
         else:
             from .qt.window import run_qt_app
 
+            from .memory.mobile_link import MobileLink
+            mobile_link = MobileLink(paths.data_dir / "mobile-link", memory_search, repository)
+            orchestrator.capabilities.inbox = mobile_link.inbox
             exit_code = run_qt_app(services={
+                "mobile_link": mobile_link,
+                "contact_review": contact_review,
                 "live_service": live_service,
                 "recording_service": manual_recording_service,
                 "dictation_service": dictation_service,
@@ -233,6 +241,8 @@ def main() -> int:
                 "enable_trading": False,
             })
     finally:
+        if "mobile_link" in locals():
+            mobile_link.stop()
         git_backup_service.stop()
         backup_service.stop()
         if live_service.is_active:

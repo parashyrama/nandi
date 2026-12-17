@@ -18,6 +18,29 @@ from genie_assistant.local_models import LocalModelManager, OllamaProvider
 from genie_assistant.local_models.storage import prepare_storage
 
 
+class ModeToggleTests(unittest.TestCase):
+    def test_qt_mode_notifies_and_persists_both_directions(self):
+        from PySide6.QtCore import QObject
+        from genie_assistant.qt.bridge import GenieBridge
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "local_models.json"
+            bridge = GenieBridge.__new__(GenieBridge)
+            QObject.__init__(bridge)
+            bridge._local_models = LocalModelManager(path)
+            meta = bridge.metaObject()
+            qml = (Path(__file__).resolve().parents[1] / "qt/qml/Main.qml").read_text(encoding="utf-8")
+            self.assertIn("property bool modeOnline: bridge.genieMode", qml)
+            mode = meta.property(meta.indexOfProperty("genieMode"))
+            self.assertEqual(bytes(mode.notifySignal().name()), b"localModelsChanged")
+            observed = []
+            bridge.localModelsChanged.connect(lambda: observed.append(mode.read(bridge)))
+            for value in ("local", "online"):
+                self.assertEqual(bridge.setNandiMode(value), "")
+                self.assertEqual(LocalModelManager(path).mode, value)
+            self.assertEqual(observed, ["local", "online"])
+
+
 class LocalModelsTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
